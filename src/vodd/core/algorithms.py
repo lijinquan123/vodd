@@ -103,22 +103,23 @@ def check_dts(filepath: Path):
         raise DTSCheckError(f'{p.returncode}, {p.stderr}')
     problems = []
     duration = 0
-    prev_dts = 0
+    prev_dts = None
     for frame in p.stdout.strip().split('\n'):
         if not frame.strip():
             continue
         pts, pts_time, dts, dts_time, duration_time = frame.strip(',').split(',')
         try:
-            dts = float(dts)
+            dts_time = float(dts_time)
         except ValueError, Exception:
-            dts = prev_dts
+            dts_time = 0 if prev_dts is None else prev_dts
         try:
             duration_time = float(duration_time)
         except ValueError, Exception:
             duration_time = 0
-        if prev_dts - dts >= 2 * duration_time or duration_time == 0:
+        # 首包只做基准(视频首包 DTS 常为负, 如 B 帧/编辑列表), 从第二包开始比较
+        if prev_dts is not None and (prev_dts - dts_time >= 2 * duration_time or duration_time == 0):
             problems.append(format_duration(duration))
-        prev_dts = dts
+        prev_dts = dts_time
         duration += duration_time
     if problems:
         raise DTSCheckError(",".join(problems))
