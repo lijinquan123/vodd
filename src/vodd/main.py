@@ -43,8 +43,8 @@ def build_parser():
                             help='心跳间隔(秒), 默认60')
     downloader.add_argument('--refresh-request', dest='refresh_request', type=jsonloads,
                             help='定时刷新请求头的请求配置(JSON): {"headers":{...},"steps":[{"method":"POST","url":"...","data":"...","decode_base64":true,"regex":"...","save":"token"},{"method":"POST","url":"...","headers":{"authorization":"{token}"},"regex":"...","header":"cookie","template":"authorization={value}"}]}')
-    downloader.add_argument('--refresh-interval', dest='refresh_interval', type=float, default=45,
-                            help='刷新请求头间隔(秒), 默认45')
+    downloader.add_argument('--refresh-interval', dest='refresh_interval', type=float, default=60,
+                            help='刷新请求头间隔(秒), 默认60')
     downloader.add_argument('--drm-request', dest='drm_request', type=jsonloads, help='请求DRM许可使用的请求数据')
     downloader.add_argument('--drm-private-key-path', type=str, dest='private_key_path', help='DRM私钥文件路径')
     downloader.add_argument('--drm-client-id-path', type=str, dest='client_id_path', help='DRM客户端ID路径')
