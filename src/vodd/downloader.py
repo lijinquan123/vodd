@@ -80,6 +80,12 @@ class Downloader(object):
         self.heartbeat_interval = kwargs.get('heartbeat_interval', 5)
         if (heartbeat_request := kwargs.get('heartbeat_request') or {}).get('url'):
             threading.Thread(target=self._heartbeat_loop, args=(heartbeat_request,), daemon=True).start()
+        # 请求头刷新(可选): refresh_command 定时执行, stdout 返回 JSON headers 并合并
+        self.refresh_command = kwargs.get('refresh_command') or ''
+        self.refresh_interval = kwargs.get('refresh_interval', 45)
+        self._refresh_lock = threading.Lock()
+        if self.refresh_command:
+            threading.Thread(target=self._refresh_loop, daemon=True).start()
         self.core = DownloadCore(self)
         self.tasks = []
         self.segments = defaultdict(lambda: defaultdict(list))
@@ -129,6 +135,33 @@ class Downloader(object):
                 self.session.request(**req)
             except Exception as e:
                 logger.warning(f'心跳请求异常: {e}')
+
+    def _refresh_loop(self):
+        """请求头刷新守护线程: 定时执行 refresh-command, 将其 stdout 的 JSON 合并到请求头"""
+        while True:
+            time.sleep(self.refresh_interval)
+            try:
+                proc = subprocess.run(
+                    self.refresh_command, shell=True, text=True, timeout=60,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                )
+            except Exception as e:
+                logger.warning(f'刷新请求头命令异常: {e}')
+                continue
+            if proc.returncode != 0:
+                logger.warning(f'刷新请求头命令失败({proc.returncode}): {proc.stderr.strip()[:300]}')
+                continue
+            try:
+                headers = json.loads(proc.stdout)
+            except Exception as e:
+                logger.warning(f'刷新请求头输出解析失败: {e}')
+                continue
+            if not isinstance(headers, dict):
+                logger.warning(f'刷新请求头输出必须是 JSON 对象: {headers}')
+                continue
+            with self._refresh_lock:
+                self.request_kwargs['headers'].update({str(k).lower(): str(v) for k, v in headers.items()})
+            logger.info(f'请求头已刷新: {list(headers)}')
 
     def _acquire_slot(self, cost: float = 0.0):
         """
@@ -370,7 +403,9 @@ class Downloader(object):
                 code = None
                 junk = False
                 try:
-                    r_headers = (crk := copy.deepcopy(self.request_kwargs)).get('headers', {})
+                    with self._refresh_lock:
+                        crk = copy.deepcopy(self.request_kwargs)
+                    r_headers = crk.get('headers', {})
                     k_headers = (ck := copy.deepcopy(kwargs)).pop('headers', {})
                     r_headers.update(k_headers)
                     crk.update(ck)
