@@ -2,11 +2,13 @@
 # @Author      : LJQ
 # @Time        : 2025/9/16 11:01
 # @Version     : Python 3.13.7
+import base64
 import copy
 import json
 import logging
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -80,11 +82,11 @@ class Downloader(object):
         self.heartbeat_interval = kwargs.get('heartbeat_interval', 5)
         if (heartbeat_request := kwargs.get('heartbeat_request') or {}).get('url'):
             threading.Thread(target=self._heartbeat_loop, args=(heartbeat_request,), daemon=True).start()
-        # 请求头刷新(可选): refresh_command 定时执行, stdout 返回 JSON headers 并合并
-        self.refresh_command = kwargs.get('refresh_command') or ''
+        # 请求头刷新(可选): refresh-request 定时发请求，提取响应值并更新请求头
+        self.refresh_request = kwargs.get('refresh_request') or {}
         self.refresh_interval = kwargs.get('refresh_interval', 45)
         self._refresh_lock = threading.Lock()
-        if self.refresh_command:
+        if self.refresh_request.get('steps'):
             threading.Thread(target=self._refresh_loop, daemon=True).start()
         self.core = DownloadCore(self)
         self.tasks = []
@@ -136,31 +138,68 @@ class Downloader(object):
             except Exception as e:
                 logger.warning(f'心跳请求异常: {e}')
 
+    @staticmethod
+    def _render_refresh_value(value, context):
+        if isinstance(value, str):
+            for key, item in context.items():
+                value = value.replace('{' + key + '}', str(item))
+            return value
+        if isinstance(value, dict):
+            return {k: Downloader._render_refresh_value(v, context) for k, v in value.items()}
+        if isinstance(value, list):
+            return [Downloader._render_refresh_value(v, context) for v in value]
+        return value
+
+    def _refresh_headers(self):
+        """执行 refresh-request 的请求链，返回需要更新的请求头。"""
+        default_headers = self.refresh_request.get('headers') or {}
+        context = {}
+        headers_update = {}
+        for step in self.refresh_request.get('steps') or []:
+            step_cfg = copy.deepcopy(step)
+            decode_base64 = step_cfg.pop('decode_base64', False)
+            regex = step_cfg.pop('regex', '')
+            save_as = step_cfg.pop('save', '')
+            header_name = step_cfg.pop('header', '')
+            template = step_cfg.pop('template', '')
+            headers = dict(default_headers)
+            headers.update(step_cfg.pop('headers', {}) or {})
+            step_cfg['headers'] = headers
+            step_cfg = self._render_refresh_value(step_cfg, context)
+            step_cfg.setdefault('method', 'GET')
+            request_kwargs = get_request_kwargs(with_url=True, **step_cfg)
+            resp = self.session.request(**request_kwargs)
+            resp.raise_for_status()
+            text = resp.text
+            if decode_base64:
+                text = base64.b64decode(text.strip() + '=' * (-len(text.strip()) % 4)).decode('latin1')
+            matched = re.search(regex, text) if regex else None
+            if not matched:
+                raise ValueError(f'刷新请求响应未匹配到值: {step_cfg.get("url")}')
+            value = matched.group(1) if matched.groups() else matched.group(0)
+            context['value'] = value
+            if save_as:
+                context[save_as] = value
+            if header_name:
+                header_value = template.replace('{value}', value) if template else value
+                header_value = self._render_refresh_value(header_value, context)
+                headers_update[header_name.lower()] = header_value
+        return headers_update
+
     def _refresh_loop(self):
-        """请求头刷新守护线程: 定时执行 refresh-command, 将其 stdout 的 JSON 合并到请求头"""
+        """请求头刷新守护线程: 定时执行 refresh-request 并合并返回的请求头"""
         while True:
             time.sleep(self.refresh_interval)
             try:
-                proc = subprocess.run(
-                    self.refresh_command, shell=True, text=True, timeout=60,
-                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                )
+                headers = self._refresh_headers()
             except Exception as e:
-                logger.warning(f'刷新请求头命令异常: {e}')
+                logger.warning(f'刷新请求头异常: {e}')
                 continue
-            if proc.returncode != 0:
-                logger.warning(f'刷新请求头命令失败({proc.returncode}): {proc.stderr.strip()[:300]}')
-                continue
-            try:
-                headers = json.loads(proc.stdout)
-            except Exception as e:
-                logger.warning(f'刷新请求头输出解析失败: {e}')
-                continue
-            if not isinstance(headers, dict):
-                logger.warning(f'刷新请求头输出必须是 JSON 对象: {headers}')
+            if not headers:
+                logger.warning('刷新请求未返回需要更新的请求头')
                 continue
             with self._refresh_lock:
-                self.request_kwargs['headers'].update({str(k).lower(): str(v) for k, v in headers.items()})
+                self.request_kwargs['headers'].update(headers)
             logger.info(f'请求头已刷新: {list(headers)}')
 
     def _acquire_slot(self, cost: float = 0.0):

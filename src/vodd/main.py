@@ -41,8 +41,8 @@ def build_parser():
                             help='心跳保活请求, 例: {"method":"POST","url":"https://...","json":{...}}')
     downloader.add_argument('--heartbeat-interval', dest='heartbeat_interval', type=float, default=60,
                             help='心跳间隔(秒), 默认60')
-    downloader.add_argument('--refresh-command', dest='refresh_command', type=str,
-                            help='定时刷新请求头的命令, stdout 输出 JSON 格式 headers, 如 {"cookie": "authorization=..."}')
+    downloader.add_argument('--refresh-request', dest='refresh_request', type=jsonloads,
+                            help='定时刷新请求头的请求配置(JSON): {"headers":{...},"steps":[{"method":"POST","url":"...","data":"...","decode_base64":true,"regex":"...","save":"token"},{"method":"POST","url":"...","headers":{"authorization":"{token}"},"regex":"...","header":"cookie","template":"authorization={value}"}]}')
     downloader.add_argument('--refresh-interval', dest='refresh_interval', type=float, default=45,
                             help='刷新请求头间隔(秒), 默认45')
     downloader.add_argument('--drm-request', dest='drm_request', type=jsonloads, help='请求DRM许可使用的请求数据')
