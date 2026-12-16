@@ -673,7 +673,7 @@ class Downloader(object):
             self.core.classify()
             self.core.check_video(self.core.pre_download(self.tasks[0]))
             self.download_inits()
-            threading.Thread(target=self.watchdog).start()
+            threading.Thread(target=self.watchdog, daemon=True).start()
             self.concurrent()
             time.sleep(1)
             if self.is_all_confirmed:
