@@ -570,26 +570,20 @@ class Downloader(object):
             raise MediaDecrypterError(f'{task.url}: {e}')
 
     def _check_duplicate(self, task: Segment):
-        """解密前检测默认切片(内容重复, 用密文哈希), 命中则触发限流并回溯重试同内容切片;
-        返回当前切片是否已在回溯中被重下(重下即已解密), 供调用方避免重复解密"""
+        """解密前用密文哈希检测占位切片; 命中则限流并重下当前切片。
+        只重下当前 task: 跨线程重下 group 里别人的切片会让其文件与 confirmed 状态脱节,
+        concat 时 opens 已删除的文件(video_00000_0000000001.ts)。返回当前切片是否已重下并解密。"""
         digest = md5(task.filepath.read_bytes()).hexdigest()
         group = self._seen.setdefault(digest, [])
         group.append(task)
         if len(group) <= 1:
             return False
         self._enter_rate_limit()
-        redownloaded = False
-        for seg in list(group):
-            if not seg.confirmed:
-                continue  # 正在下载/重试中, 跳过
-            new_digest = self._redownload(seg)
-            if seg is task:
-                redownloaded = True
-            if new_digest != digest:
-                # 重试成功(内容变了), 从旧组移出并按新哈希归类
-                group.remove(seg)
-                self._seen.setdefault(new_digest, []).append(seg)
-        return redownloaded
+        new_digest = self._redownload(task)
+        if new_digest != digest:
+            group.remove(task)
+            self._seen.setdefault(new_digest, []).append(task)
+        return True
 
     def _redownload(self, seg: Segment) -> str:
         """回溯重试切片: 重新下载并解密, 不再递归检测; 返回解密前的密文哈希"""
