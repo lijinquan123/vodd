@@ -386,10 +386,10 @@ class Downloader(object):
 
     def _junk_content(self, resp, stream: bool) -> bool:
         """
-        媒体内容校验: 拦截"200但内容异常"的响应
-        - 首字节<或{或空: 文本假内容(反爬页/错误页), 判异常重试
-        - 内容与已下载切片重复: 默认ts切片(下载过快被换占位), 实时触发限流降速
-        流式响应只预读首个分块并暂存到resp上, 剩余由调用方继续消费
+        下载前的内容校验: 只做重复内容检测(占位切片), 用密文哈希即可区分。
+        首字节 </{ 的文本判定移到解密后由 _check_media 负责:
+        加密切片的密文首字节是随机的, 下载前判定会误伤正常分片。
+        流式响应只预读首个分块并暂存到resp上, 剩余由调用方继续消费。
         """
         if stream:
             peek = next(resp.iter_content(self.chunk_size), b'')
@@ -397,17 +397,14 @@ class Downloader(object):
             content = peek
         else:
             content = resp.content
-        head = content[:1]
-        if not head or head in (b'<', b'{'):
-            return True
         if md5(content).hexdigest() in self._seen:
             # 默认切片(内容重复): 实时触发限流降速
             self._enter_rate_limit()
             return True
         return False
 
-    def _enter_rate_limit(self):
-        """发现默认切片(下载过快)后转入单线程探测降速, 之后按倍速阶梯恢复"""
+    def _enter_rate_limit(self, reason: str = '默认切片(内容重复)', url: str = ''):
+        """发现异常内容(下载过快/解密后非媒体)后转入单线程探测降速, 之后按倍速阶梯恢复"""
         with self._rate_lock:
             if self._rate_mode == 'normal':
                 self._pending_multiplier = RATE_LIMIT_START_MULTIPLIER
@@ -417,8 +414,8 @@ class Downloader(object):
                 self._locked = False
             self._probe_leader = 0
             self._rate_mode = 'probe'
-            self._cooldown_reason = '默认切片(内容重复)'
-        logger.warning('检测到默认切片(内容重复), 转入单线程探测降速')
+            self._cooldown_reason = reason
+        logger.warning(f'检测到{reason}, 转入单线程探测降速: {url}')
 
     def requester(self, method: str, url: str, cost: float = 0.0, media: bool = False, **kwargs):
         """
@@ -537,8 +534,15 @@ class Downloader(object):
                 cost=task.duration or NOMINAL_SEGMENT_DURATION,
             )
             task.confirmed = True
-            self.plugin.decrypt(task).rename(task.filepath)
-            self._check_duplicate(task)
+            try:
+                # 解密前: 用密文校验重复(与 _junk_content 口径一致); 命中时当前切片可能已被重下并解密
+                if not self._check_duplicate(task):
+                    self._decrypt(task)
+                # 解密后: 用明文校验首字节
+                self._check_media(task)
+            except Exception:
+                task.confirmed = False
+                raise
         except DownloadException as e:
             self.is_stop_all = True
             if not self.error:
@@ -547,33 +551,57 @@ class Downloader(object):
             self.is_stop_all = True
             logger.error(f'下载任务异常: {e}')
 
+    def _check_media(self, task: Segment):
+        """解密后校验明文首字节, 拦截文本假内容(反爬页/错误页); 重下后复检, 直到拿到真实内容或重试耗尽"""
+        for attempt in range(RATE_LIMIT_MAX_RETRIES + 1):
+            with task.filepath.open('rb') as f:
+                head = f.read(1)
+            if head and head not in (b'<', b'{'):
+                return
+            if attempt == RATE_LIMIT_MAX_RETRIES:
+                raise DownloadTaskError(f'解密后仍为非媒体内容, 重下{RATE_LIMIT_MAX_RETRIES}次: {task.url}')
+            self._enter_rate_limit('解密后非媒体内容', task.url)
+            self._redownload(task)
+
+    def _decrypt(self, task: Segment):
+        try:
+            self.plugin.decrypt(task).rename(task.filepath)
+        except Exception as e:
+            raise MediaDecrypterError(f'{task.url}: {e}')
+
     def _check_duplicate(self, task: Segment):
-        """下载完成后检测默认切片(内容重复), 命中则触发限流并回溯重试同内容切片"""
+        """解密前检测默认切片(内容重复, 用密文哈希), 命中则触发限流并回溯重试同内容切片;
+        返回当前切片是否已在回溯中被重下(重下即已解密), 供调用方避免重复解密"""
         digest = md5(task.filepath.read_bytes()).hexdigest()
         group = self._seen.setdefault(digest, [])
         group.append(task)
         if len(group) <= 1:
-            return
+            return False
         self._enter_rate_limit()
+        redownloaded = False
         for seg in list(group):
             if not seg.confirmed:
                 continue  # 正在下载/重试中, 跳过
-            self._redownload(seg)
-            new_digest = md5(seg.filepath.read_bytes()).hexdigest()
+            new_digest = self._redownload(seg)
+            if seg is task:
+                redownloaded = True
             if new_digest != digest:
                 # 重试成功(内容变了), 从旧组移出并按新哈希归类
                 group.remove(seg)
                 self._seen.setdefault(new_digest, []).append(seg)
+        return redownloaded
 
-    def _redownload(self, seg: Segment):
-        """回溯重试切片: 重新下载, 不再递归检测"""
+    def _redownload(self, seg: Segment) -> str:
+        """回溯重试切片: 重新下载并解密, 不再递归检测; 返回解密前的密文哈希"""
         seg.confirmed = False
         self.smart_save(
             seg.url, seg.headers, seg.filepath,
             cost=seg.duration or NOMINAL_SEGMENT_DURATION,
         )
-        self.plugin.decrypt(seg).rename(seg.filepath)
+        cipher_digest = md5(seg.filepath.read_bytes()).hexdigest()
+        self._decrypt(seg)
         seg.confirmed = True
+        return cipher_digest
 
     def smart_save(self, url: str, headers: dict, path: Path, cost: float = 0.0):
         rk = {}
