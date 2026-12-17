@@ -52,6 +52,8 @@ def build_parser():
     downloader.add_argument('--overall-timeout', type=int, default=2 * 60 * 60, dest='overall_timeout',
                             help='总体超时时间')
     downloader.add_argument('--max-download-times', type=int, default=3, dest='max_download_times', help='最大下载次数')
+    downloader.add_argument('--no-dts-check', action='store_true', dest='no_dts_check',
+                            help='跳过合并后视频的 DTS 连续性检查')
     downloader.add_argument('--chunk-size', type=int, default=1 * 1024 * 1024, dest='chunk_size',
                             help='请求或者文件保存时的分块大小')
     downloader.add_argument('--max-segment-size', type=int, default=20 * 1024 * 1024, dest='max_segment_size',

@@ -75,6 +75,7 @@ class Downloader(object):
         self.chunked_mode = False
         self.is_stop_all = False
         self.keep = kwargs.get('keep', False)
+        self.no_dts_check = kwargs.get('no_dts_check', False)
         self.start_time = time.time()
         self.session = requests.Session()
         self.request_kwargs = get_request_kwargs(**kwargs)
@@ -683,7 +684,8 @@ class Downloader(object):
                 raise DownloadTaskError('未全部下载完成')
             if self.save_path.exists():
                 self.core.check_video(self.save_path, full=True)
-                check_dts(self.save_path)
+                if not self.no_dts_check:
+                    check_dts(self.save_path)
                 if (expected := sum(
                         seg.duration or 0 for seg in self.tasks if seg.type == MediaName.video
                 )) > 0:
