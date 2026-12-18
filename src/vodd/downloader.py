@@ -79,6 +79,7 @@ class Downloader(object):
         self.start_time = time.time()
         self.session = requests.Session()
         self.request_kwargs = get_request_kwargs(**kwargs)
+        self._loops_stop = threading.Event()  # 下载结束后停止刷新/心跳守护线程, 必须在线程启动前创建
         # 心跳保活(可选): heartbeat-request 有 url 时开启守护线程定时发请求
         self.heartbeat_interval = kwargs.get('heartbeat_interval', 5)
         if (heartbeat_request := kwargs.get('heartbeat_request') or {}).get('url'):
@@ -120,7 +121,6 @@ class Downloader(object):
         self._get_cache = {}  # GET清单(m3u8/mpd)响应缓存: 一次性链接不能重复GET
         self._seen = {}  # 切片内容哈希 -> [切片], 重复(默认切片)回溯一起重试
         self._limited = 0  # 全局退避计数(429/内容拦截次数), 冷却时间随之单调递增
-        self._loops_stop = threading.Event()  # 下载结束后停止刷新/心跳守护线程
 
         # 固定倍速(可选): 指定后全程按该倍速下载, 撞限流也不升降
         if (fixed := kwargs.get('multiplier') or 0.0) > 0:
