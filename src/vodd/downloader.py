@@ -120,6 +120,7 @@ class Downloader(object):
         self._get_cache = {}  # GET清单(m3u8/mpd)响应缓存: 一次性链接不能重复GET
         self._seen = {}  # 切片内容哈希 -> [切片], 重复(默认切片)回溯一起重试
         self._limited = 0  # 全局退避计数(429/内容拦截次数), 冷却时间随之单调递增
+        self._loops_stop = threading.Event()  # 下载结束后停止刷新/心跳守护线程
 
         # 固定倍速(可选): 指定后全程按该倍速下载, 撞限流也不升降
         if (fixed := kwargs.get('multiplier') or 0.0) > 0:
@@ -130,9 +131,8 @@ class Downloader(object):
             self._clock_origin = time.monotonic()
 
     def _heartbeat_loop(self, req: dict):
-        """心跳保活守护线程: 原封不动按 heartbeat-request 发请求, daemon线程随主进程结束"""
-        while True:
-            time.sleep(self.heartbeat_interval)
+        """心跳保活守护线程: 下载结束后停止, 不再与站点产生流量"""
+        while not self._loops_stop.wait(self.heartbeat_interval):
             try:
                 req.setdefault('method', 'GET')
                 self.session.request(**req)
@@ -188,9 +188,8 @@ class Downloader(object):
         return headers_update
 
     def _refresh_loop(self):
-        """请求头刷新守护线程: 定时执行 refresh-request 并合并返回的请求头"""
-        while True:
-            time.sleep(self.refresh_interval)
+        """请求头刷新守护线程: 下载结束后停止, 不再与站点产生流量"""
+        while not self._loops_stop.wait(self.refresh_interval):
             try:
                 headers = self._refresh_headers()
             except Exception as e:
@@ -699,6 +698,9 @@ class Downloader(object):
             threading.Thread(target=self.watchdog, daemon=True).start()
             self.concurrent()
             time.sleep(1)
+            logger.info(f'下载线程已全部结束: {self.save_path.name}')
+            # 下载线程已全部结束, concat/merge/校验都是本地操作, 立刻停掉刷新/心跳
+            self._loops_stop.set()
             if self.is_all_confirmed:
                 self.core.concat()
                 self.core.merge()
@@ -721,6 +723,8 @@ class Downloader(object):
             logger.exception(f'下载异常, 终止程序运行: {e}')
             if not self.error:
                 self.error = {'message': 'Exception', 'reason': str(e)}
+        # 下载线程已全部结束(正常或异常), 停止刷新/心跳, 后续 concat/merge/校验不再与站点交互
+        self._loops_stop.set()
         self.wipe()
         if self.error and self.save_path.exists():
             error_file = ERROR_DIR / self.save_path.name
