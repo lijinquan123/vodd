@@ -471,7 +471,7 @@ class Downloader(object):
             if code == 429:
                 # 429与内容拦截不计入普通重试次数, 冷却后继续请求同一个链接
                 self._limited += 1  # 全局退避计数: 冷却时间单调递增
-                limited += 1        # 单请求退避计数: 超限则放弃该请求
+                limited += 1  # 单请求退避计数: 超限则放弃该请求
                 if limited > RATE_LIMIT_MAX_RETRIES:
                     raise HTTPStatusCodeError('200junk' if junk else f'{code}')
                 self._cool_down(resp, self._limited, url, junk=junk)
@@ -729,6 +729,7 @@ class Downloader(object):
         return {
             'error': self.error,
             'save_path': self.save_path.as_posix(),
+            'size': self.save_path.stat().st_size if self.save_path.exists() else 0,
         }
 
 
