@@ -202,6 +202,7 @@ class Downloader(object):
             resp.raise_for_status()
             text = resp.text
             if decode_base64:
+                logger.info(f'刷新请求响应base64: {text}')
                 text = self._grpc_web_text_decode(text)
             matched = re.search(regex, text) if regex else None
             if not matched:
