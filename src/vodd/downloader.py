@@ -641,7 +641,8 @@ class Downloader(object):
 
     def watchdog(self):
         while True:
-            if self.is_stop_all or self.is_all_confirmed:
+            # 下载线程结束后 _loops_stop 会被 set: 立即停掉进度打印, concat/merge/校验期间不再刷屏
+            if self._loops_stop.is_set() or self.is_stop_all or self.is_all_confirmed:
                 sys.stdout.write("\n")
                 break
             try:
@@ -664,7 +665,10 @@ class Downloader(object):
                 sys.stdout.flush()
             except Exception as e:
                 logger.exception(e)
-            time.sleep(1)
+            # 用 wait 替代 sleep: set 时立即唤醒退出(不必再等满 1 秒), 周期与原来一致
+            if self._loops_stop.wait(1):
+                sys.stdout.write("\n")
+                break
 
     def start(self):
         """
