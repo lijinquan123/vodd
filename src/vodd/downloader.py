@@ -223,7 +223,7 @@ class Downloader(object):
             try:
                 headers = self._refresh_headers()
             except Exception as e:
-                logger.warning(f'刷新请求头异常: {e}')
+                logger.exception(f'刷新请求头异常: {e}')
                 headers = None
             if headers:
                 with self._refresh_lock:
