@@ -147,6 +147,28 @@ class Downloader(object):
                 logger.warning(f'心跳请求异常: {e}')
 
     @staticmethod
+    def _grpc_web_text_decode(text):
+        """解码 grpc-web-text 响应: 整体 b64decode 后按 5 字节帧头切分, 跳过 trailers(flag&0x80), 取首个数据帧。
+
+        比裸 b64decode 健壮: 响应常是"数据帧 + trailers 帧"拼接(数据帧带 = 结尾, trailers 紧随其后),
+        裸 decode 遇到中途的 = 或总长非 4 倍数会抛 Incorrect padding。与 av_jkforum_parser 的实现一致。
+        """
+        text = (text or '').strip()
+        if not text:
+            return ''
+        raw = base64.b64decode(text + '=' * (-len(text) % 4))
+        pos = 0
+        while pos + 5 <= len(raw):
+            flag = raw[pos]
+            length = int.from_bytes(raw[pos + 1:pos + 5], 'big')
+            payload = raw[pos + 5:pos + 5 + length]
+            pos += 5 + length
+            if flag & 0x80:  # trailers 帧, 跳过
+                continue
+            return payload.decode('latin1')
+        return ''
+
+    @staticmethod
     def _render_refresh_value(value, context):
         if isinstance(value, str):
             for key, item in context.items():
@@ -180,7 +202,7 @@ class Downloader(object):
             resp.raise_for_status()
             text = resp.text
             if decode_base64:
-                text = base64.b64decode(text.strip() + '=' * (-len(text.strip()) % 4)).decode('latin1')
+                text = self._grpc_web_text_decode(text)
             matched = re.search(regex, text) if regex else None
             if not matched:
                 raise ValueError(f'刷新请求响应未匹配到值: {step_cfg.get("url")}')
