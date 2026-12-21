@@ -195,19 +195,22 @@ class Downloader(object):
         return headers_update
 
     def _refresh_loop(self):
-        """请求头刷新守护线程: 下载结束后停止, 不再与站点产生流量"""
-        while not self._loops_stop.wait(self.refresh_interval):
+        """请求头刷新守护线程: 启动立即刷一次(减少初始token与首个周期之间的401), 之后按 refresh_interval 刷新; 下载结束立即停止"""
+        while not self._loops_stop.is_set():
             try:
                 headers = self._refresh_headers()
             except Exception as e:
                 logger.warning(f'刷新请求头异常: {e}')
-                continue
-            if not headers:
+                headers = None
+            if headers:
+                with self._refresh_lock:
+                    self.request_kwargs['headers'].update(headers)
+                logger.info(f'请求头已刷新: {list(headers)}')
+            elif headers is not None:
                 logger.warning('刷新请求未返回需要更新的请求头')
-                continue
-            with self._refresh_lock:
-                self.request_kwargs['headers'].update(headers)
-            logger.info(f'请求头已刷新: {list(headers)}')
+            # 周期等待: set 时立即唤醒退出; 未 set 则等到下个周期
+            if self._loops_stop.wait(self.refresh_interval):
+                break
 
     def _acquire_slot(self, cost: float = 0.0):
         """
