@@ -3,6 +3,7 @@
 # @Time        : 2025/9/16 11:01
 # @Version     : Python 3.13.7
 import base64
+import binascii
 import copy
 import json
 import logging
@@ -148,24 +149,42 @@ class Downloader(object):
 
     @staticmethod
     def _grpc_web_text_decode(text):
-        """解码 grpc-web-text 响应: 整体 b64decode 后按 5 字节帧头切分, 跳过 trailers(flag&0x80), 取首个数据帧。
+        """解码 grpc-web-text 响应: 按帧独立 base64 解码, 跳过 trailers(flag&0x80), 取首个数据帧 payload。
 
-        比裸 b64decode 健壮: 响应常是"数据帧 + trailers 帧"拼接(数据帧带 = 结尾, trailers 紧随其后),
-        裸 decode 遇到中途的 = 或总长非 4 倍数会抛 Incorrect padding。与 av_jkforum_parser 的实现一致。
+        响应常是"数据帧 + trailers 帧"拼接, 每帧各自带 = padding。绝不能整体 b64decode:
+        整串中途的 = / 总长非 4 倍数 / 帧间空白都会让 Python 3.14 的 b64decode 抛 Incorrect padding。
+        这里按每个帧的 = 边界切分, 逐帧独立解码, 从机制上规避该问题。
         """
         text = (text or '').strip()
         if not text:
             return ''
-        raw = base64.b64decode(text + '=' * (-len(text) % 4))
         pos = 0
-        while pos + 5 <= len(raw):
-            flag = raw[pos]
-            length = int.from_bytes(raw[pos + 1:pos + 5], 'big')
-            payload = raw[pos + 5:pos + 5 + length]
-            pos += 5 + length
+        while pos < len(text):
+            eq = text.find('=', pos)
+            if eq < 0:
+                chunk, pos = text[pos:], len(text)
+            else:
+                end = eq
+                while end < len(text) and text[end] == '=' and end - eq < 2:
+                    end += 1
+                chunk, pos = text[pos:end], end
+            chunk = chunk.strip()
+            if not chunk:
+                continue
+            try:
+                raw = base64.b64decode(chunk + '=' * (-len(chunk) % 4))
+            except binascii.Error:
+                pos += 1  # 该片段不是合法 base64, 跳过一个字符继续找下一帧
+                continue
+            if len(raw) < 5:
+                continue
+            flag = raw[0]
+            length = int.from_bytes(raw[1:5], 'big')
             if flag & 0x80:  # trailers 帧, 跳过
                 continue
-            return payload.decode('latin1')
+            payload = raw[5:5 + length]
+            if len(payload) == length:
+                return payload.decode('latin1')
         return ''
 
     @staticmethod
@@ -202,7 +221,7 @@ class Downloader(object):
             resp.raise_for_status()
             text = resp.text
             if decode_base64:
-                logger.info(f'刷新请求响应base64: {text}')
+                # logger.info(f'刷新请求响应base64: {text}')
                 text = self._grpc_web_text_decode(text)
             matched = re.search(regex, text) if regex else None
             if not matched:
@@ -223,7 +242,7 @@ class Downloader(object):
             try:
                 headers = self._refresh_headers()
             except Exception as e:
-                logger.exception(f'刷新请求头异常: {e}')
+                logger.warning(f'刷新请求头异常: {e}')
                 headers = None
             if headers:
                 with self._refresh_lock:
