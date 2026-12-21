@@ -23,6 +23,7 @@ from urllib.parse import urlparse
 
 import requests
 import urllib3
+from requests.adapters import HTTPAdapter
 from prettytable import PrettyTable
 
 from vodd.core.algorithms import check_dts, check_video, convert_to_num, format_duration
@@ -78,6 +79,12 @@ class Downloader(object):
         self.no_dts_check = kwargs.get('no_dts_check', False)
         self.start_time = time.time()
         self.session = requests.Session()
+        # 连接池大小匹配并发线程数(默认 urllib3 pool_maxsize=10, 线程数>10 时归还连接会被丢弃并刷 WARNING)
+        # 留一点余量给心跳/刷新线程, 避免再次撞满池; 这样连接可复用, 减少 TCP/TLS 握手
+        pool_size = self.threads_num + 5
+        adapter = HTTPAdapter(pool_connections=pool_size, pool_maxsize=pool_size)
+        self.session.mount('https://', adapter)
+        self.session.mount('http://', adapter)
         self.request_kwargs = get_request_kwargs(**kwargs)
         self._loops_stop = threading.Event()  # 下载结束后停止刷新/心跳守护线程, 必须在线程启动前创建
         # 心跳保活(可选): heartbeat-request 有 url 时开启守护线程定时发请求
