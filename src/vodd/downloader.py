@@ -841,7 +841,7 @@ class DownloadCore(object):
         logger.info(f'探测到视频格式: {json.dumps(meta, ensure_ascii=False)}')
         # 通过探测结果再次筛选视频
         video = {
-            "v_height": stream_info['height'] or 0,
+            "v_height": min(stream_info['height'], stream_info['width']) or 0,
         }
         if full:
             video['v_framerate'] = convert_to_num(stream_info['r_frame_rate']) or 0

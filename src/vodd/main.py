@@ -64,7 +64,7 @@ def build_parser():
                             help='下载切片的数量，默认全部下载')
 
     selector = parser.add_argument_group('selector')
-    selector.add_argument('--height', type=commalist, dest='height', default='1080,480,1080',
+    selector.add_argument('--height', type=commalist, dest='height', default='1080,400,1100',
                           help='优先选择的分辨率(高)')
     selector.add_argument('--bandwidth', type=commalist, dest='bandwidth', default='3*1024*1024,1024,10*1024*1024',
                           help='优先选择的码率')
